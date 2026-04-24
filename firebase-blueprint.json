@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile with earning stats and connectivity state",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "walletAddress": { "type": "string" },
+        "flowCredits": { "type": "number", "description": "Off-chain earnings" },
+        "level": { "type": "number", "description": "Current game level" },
+        "totalLevelTokens": { "type": "number", "description": "Total level tokens earned" },
+        "lastPulse": { "type": "number", "description": "Last time connectivity was checked" },
+        "isActive": { "type": "boolean" },
+        "isAdmin": { "type": "boolean" }
+      },
+      "required": ["uid", "email"]
+    },
+    "GlobalStats": {
+      "title": "Global Stats",
+      "description": "System-wide tracking of tokens and users",
+      "type": "object",
+      "properties": {
+        "totalTokensIssued": { "type": "number" },
+        "totalProducerTokens": { "type": "number" },
+        "activeUsersCount": { "type": "number" },
+        "taxRate": { "type": "number", "description": "Current system tax percentage" }
+      }
+    },
+    "EarningLog": {
+      "title": "Earning Log",
+      "description": "Log of individual credit gains",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["connectivity", "level_reward", "claim"] },
+        "timestamp": { "type": "number" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Global user data"
+    },
+    "/globals/stats": {
+      "schema": "GlobalStats",
+      "description": "Global system statistics"
+    },
+    "/users/{userId}/history/{logId}": {
+      "schema": "EarningLog",
+      "description": "User specific earning history"
+    }
+  }
+}

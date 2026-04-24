@@ -1,0 +1,133 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    
+    function isAdmin() { 
+      return isSignedIn() && (
+        request.auth.token.email == "benedict.c.work@gmail.com" || 
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true)
+      ); 
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() <= 256 &&
+             data.displayName is string && data.displayName.size() <= 100 &&
+             (data.get('walletAddress', null) == null || (data.walletAddress is string && data.walletAddress.size() <= 64)) &&
+             data.flowCredits is number &&
+             data.level is number &&
+             data.totalLevelTokens is number &&
+             data.lastPulse is number &&
+             data.isActive is bool &&
+             data.isAdmin is bool &&
+             (data.get('miningPower', null) == null || data.miningPower is number) &&
+             (data.get('upgrades', null) == null || data.upgrades is list);
+    }
+
+    function isValidStats(data) {
+      return data.totalTokensIssued is number &&
+             data.totalProducerTokens is number &&
+             data.activeUsersCount is number &&
+             data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100;
+    }
+
+    // --- Collections ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      
+      allow create: if isOwner(userId) && 
+                      isValidId(userId) && 
+                      isValidUser(incoming()) && 
+                      // Identity Integrity
+                      incoming().uid == request.auth.uid &&
+                      incoming().email == request.auth.token.email &&
+                      // Initial State
+                      (incoming().isAdmin == false || request.auth.token.email == "benedict.c.work@gmail.com") &&
+                      incoming().flowCredits == 0 &&
+                      incoming().level == 1 &&
+                      incoming().totalLevelTokens == 0;
+
+      allow update: if isOwner(userId) && 
+                      isValidUser(incoming()) && 
+                      incoming().uid == existing().uid &&
+                      incoming().isAdmin == existing().isAdmin &&
+                      (
+                        // Action: Pulse (Heartbeat) - Can only change credits, lastPulse, isActive
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['flowCredits', 'lastPulse', 'isActive']) && 
+                         incoming().flowCredits >= existing().flowCredits) ||
+                        
+                        // Action: Level Up - Can only increment level and tokens
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['level', 'totalLevelTokens']) && 
+                         incoming().level == existing().level + 1) ||
+
+                        // Action: Game Reward - Update credits and tokens from arcade
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['flowCredits', 'totalLevelTokens']) && 
+                         incoming().flowCredits >= existing().flowCredits &&
+                         incoming().totalLevelTokens >= existing().totalLevelTokens) ||
+
+                        // Action: Game Level Up - Update credits, tokens, and level
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['flowCredits', 'totalLevelTokens', 'level']) && 
+                         incoming().flowCredits >= existing().flowCredits &&
+                         incoming().totalLevelTokens >= existing().totalLevelTokens &&
+                         incoming().level == existing().level + 1) ||
+
+                        // Action: Update Wallet - Only walletAddress
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['walletAddress'])) ||
+
+                        // Action: Claim - Resets flowCredits, adds to tokens or just resets
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['flowCredits', 'totalLevelTokens']) && 
+                         incoming().flowCredits == 0) ||
+                        
+                        // Action: Upgrade Protocol
+                        (incoming().diff(existing()).affectedKeys().hasOnly(['miningPower', 'flowCredits']) && 
+                         incoming().miningPower >= existing().miningPower &&
+                         incoming().flowCredits < existing().flowCredits)
+                      );
+
+      allow update: if isAdmin(); 
+      allow delete: if isAdmin();
+    }
+
+    match /globals/stats {
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() && isValidStats(incoming()) && 
+                       incoming().taxRate == 5; // Allow initialization with default tax
+      allow update: if (
+        (isAdmin() && isValidStats(incoming())) ||
+        // Action: Protocol Tax Contribution (during claim or pulse)
+        (isSignedIn() && 
+         existing() != null &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['totalProducerTokens', 'totalTokensIssued', 'activeUsersCount']) &&
+         incoming().totalProducerTokens >= existing().totalProducerTokens &&
+         incoming().totalTokensIssued >= existing().totalTokensIssued)
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /{path=**}/history/{logId} {
+      allow read: if isSignedIn();
+      // Only owner can log their own pulse, with ID hardening
+      allow create: if isSignedIn() && path[path.size() - 1] == request.auth.uid && isValidId(logId) && 
+                      incoming().userId == request.auth.uid &&
+                      incoming().amount is number &&
+                      incoming().timestamp is number;
+    }
+  }
+}
